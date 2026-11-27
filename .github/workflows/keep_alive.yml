@@ -32,7 +32,7 @@ jobs:
           const { chromium } = require('playwright');
 
           const appUrls = [
-            'https://ltgtgm3.streamlit.app/?embed=true',
+            'https://ltggma3.streamlit.app/?embed=true',
             'https://ltgtsa3.streamlit.app/?embed=true',
             'https://ltgcheckgmts.streamlit.app/?embed=true',
           ];

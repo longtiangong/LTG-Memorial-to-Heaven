@@ -5,3 +5,4 @@ numpy
 opencc-python-reimplemented
 rapidocr-onnxruntime
 opencv-python-headless
+pandas
