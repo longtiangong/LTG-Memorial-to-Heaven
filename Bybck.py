@@ -95,16 +95,24 @@ if st.button("🔄 讀取試算表名單", type="primary"):
         st.error(f"尚未設定「{category}」對應的 GAS Web App 網址，請檢查 secrets.toml。")
     else:
         with st.spinner(f"正在從「{sheet_name}」載入資料..."):
-            res = requests.post(
-                gas_url,
-                json={"action": "get_records", "sheetId": sheet_id, "sheetName": sheet_name},
-                timeout=60,
-            ).json()
-            if res.get("status") == "success":
-                st.session_state.records = res["records"]
-                st.session_state.current_event = selected_event
-            else:
-                st.error(f"讀取失敗：{res.get('message')}")
+            try:
+                resp = requests.post(
+                    gas_url,
+                    json={"action": "get_records", "sheetId": sheet_id, "sheetName": sheet_name},
+                    timeout=60,
+                )
+                if not resp.text or not resp.text.strip().startswith("{"):
+                    st.error(f"非 JSON 回應 | HTTP {resp.status_code} | URL: {gas_url}")
+                    st.code(resp.text[:500] if resp.text else "(空回應)")
+                    st.stop()
+                res = resp.json()
+                if res.get("status") == "success":
+                    st.session_state.records = res["records"]
+                    st.session_state.current_event = selected_event
+                else:
+                    st.error(f"讀取失敗：{res.get('message')}")
+            except Exception as e:
+                st.error(f"連線發生錯誤：{e}")
 
 # 5. 顯示資料表並勾選要產出的名單
 if "records" in st.session_state and st.session_state.get("current_event") == selected_event:
@@ -127,40 +135,48 @@ if "records" in st.session_state and st.session_state.get("current_event") == se
         # 6. 執行合併列印
         if st.button("🖨️ 產出 A3 Word 疏文", disabled=len(selected_rows) == 0):
             with st.spinner("正在套用 A3 橫式直書範本並進行合併列印，請稍候..."):
-                gen_res = requests.post(
-                    gas_url,
-                    json={
-                        "action": "generate_suwen",
-                        "templateId": template_id,
-                        "folderId": OUTPUT_FOLDER_ID,
-                        "titlePrefix": selected_event,
-                        "records": selected_rows,
-                    },
-                    timeout=180,
-                ).json()
+                try:
+                    gen_resp = requests.post(
+                        gas_url,
+                        json={
+                            "action": "generate_suwen",
+                            "templateId": template_id,
+                            "folderId": OUTPUT_FOLDER_ID,
+                            "titlePrefix": selected_event,
+                            "records": selected_rows,
+                        },
+                        timeout=180,
+                    )
+                    if not gen_resp.text or not gen_resp.text.strip().startswith("{"):
+                        st.error(f"產出非 JSON 回應 | HTTP {gen_resp.status_code} | URL: {gas_url}")
+                        st.code(gen_resp.text[:500] if gen_resp.text else "(空回應)")
+                        st.stop()
+                    gen_res = gen_resp.json()
 
-                if gen_res.get("status") == "success":
-                    files = gen_res["files"]
-                    st.success(f"✅ 成功產出 {len(files)} 份 A3 Word 疏文！")
+                    if gen_res.get("status") == "success":
+                        files = gen_res["files"]
+                        st.success(f"✅ 成功產出 {len(files)} 份 A3 Word 疏文！")
 
-                    if len(files) == 1:
-                        file_bytes = base64.b64decode(files[0]["docxBase64"])
-                        st.download_button(
-                            label=f"⬇️ 下載 {files[0]['fileName']}",
-                            data=file_bytes,
-                            file_name=files[0]["fileName"],
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        )
+                        if len(files) == 1:
+                            file_bytes = base64.b64decode(files[0]["docxBase64"])
+                            st.download_button(
+                                label=f"⬇️ 下載 {files[0]['fileName']}",
+                                data=file_bytes,
+                                file_name=files[0]["fileName"],
+                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            )
+                        else:
+                            zip_buffer = io.BytesIO()
+                            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+                                for f in files:
+                                    zf.writestr(f["fileName"], base64.b64decode(f["docxBase64"]))
+                            st.download_button(
+                                label=f"📦 打包下載全部 {len(files)} 份疏文 (.zip)",
+                                data=zip_buffer.getvalue(),
+                                file_name=f"{selected_event}_疏文批次檔.zip",
+                                mime="application/zip",
+                            )
                     else:
-                        zip_buffer = io.BytesIO()
-                        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                            for f in files:
-                                zf.writestr(f["fileName"], base64.b64decode(f["docxBase64"]))
-                        st.download_button(
-                            label=f"📦 打包下載全部 {len(files)} 份疏文 (.zip)",
-                            data=zip_buffer.getvalue(),
-                            file_name=f"{selected_event}_疏文批次檔.zip",
-                            mime="application/zip",
-                        )
-                else:
-                    st.error(f"產出失敗：{gen_res.get('message')}")
+                        st.error(f"產出失敗：{gen_res.get('message')}")
+                except Exception as e:
+                    st.error(f"產出連線發生錯誤：{e}")
