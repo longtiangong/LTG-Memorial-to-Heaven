@@ -1,0 +1,166 @@
+import streamlit as st
+import requests
+import pandas as pd
+import base64
+import zipfile
+import io
+
+st.set_page_config(page_title="補運補財庫疏文自動產出系統 (A3)", page_icon="🏮", layout="wide")
+
+# 1. 管理員密碼驗證
+if "authenticated" not in st.session_state:
+    st.session_state.authenticated = False
+
+if not st.session_state.authenticated:
+    st.title("🏮 補運補財庫疏文自動產出系統 (A3)")
+    pwd = st.text_input("請輸入管理員密碼", type="password")
+    if st.button("登入系統"):
+        if pwd == st.secrets["ADMIN_PASSWORD"]:
+            st.session_state.authenticated = True
+            st.rerun()
+        else:
+            st.error("密碼錯誤，請重新輸入。")
+    st.stop()
+
+# 2. 讀取 Secrets 設定
+gas_secrets = st.secrets.get("gas", {})
+BUYUNA3_GAS_URL = gas_secrets.get("BUYUNA3_GAS_URL")
+BUCAIKUA3_GAS_URL = gas_secrets.get("BUCAIKUA3_GAS_URL")
+
+BUYUNA3_SHEET_ID = st.secrets["sheets"]["BUYUNA3_SHEET_ID"]
+BUCAIKUA3_SHEET_ID = st.secrets["sheets"]["BUCAIKUA3_SHEET_ID"]
+OUTPUT_FOLDER_ID = st.secrets["drive"]["OUTPUT_FOLDER_ID"]
+
+# 選項路由設定表：(GAS網址, 試算表ID, 工作表名稱, 疏文範本ID)
+CONFIG_MAP = {
+    "補運": {
+        "三月全家補運": (
+            BUYUNA3_GAS_URL,
+            BUYUNA3_SHEET_ID,
+            "三月全家補運總表",
+            st.secrets["templates"]["FAMILY_BUYUNA3_DOC_ID"],
+        ),
+        "六月補運": (
+            BUYUNA3_GAS_URL,
+            BUYUNA3_SHEET_ID,
+            "六月補運總表",
+            st.secrets["templates"]["BUYUNA3_DOC_ID"],
+        ),
+        "九月補運": (
+            BUYUNA3_GAS_URL,
+            BUYUNA3_SHEET_ID,
+            "九月補運總表",
+            st.secrets["templates"]["BUYUNA3_DOC_ID"],
+        ),
+    },
+    "補財庫": {
+        "三月補財庫": (
+            BUCAIKUA3_GAS_URL,
+            BUCAIKUA3_SHEET_ID,
+            "三月補財庫總表",
+            st.secrets["templates"]["BUCAIKUA3_DOC_ID"],
+        ),
+        "六月補財庫": (
+            BUCAIKUA3_GAS_URL,
+            BUCAIKUA3_SHEET_ID,
+            "六月補財庫總表",
+            st.secrets["templates"]["BUCAIKUA3_DOC_ID"],
+        ),
+        "九月補財庫": (
+            BUCAIKUA3_GAS_URL,
+            BUCAIKUA3_SHEET_ID,
+            "九月補財庫總表",
+            st.secrets["templates"]["BUCAIKUA3_DOC_ID"],
+        ),
+    },
+}
+
+st.title("📜 補運補財庫疏文自動產出系統 (A3)")
+
+# 3. 雙層下拉選單
+col1, col2 = st.columns(2)
+with col1:
+    category = st.selectbox("1️⃣ 選擇科儀類別", ["補運", "補財庫"])
+with col2:
+    sub_options = list(CONFIG_MAP[category].keys())
+    selected_event = st.selectbox("2️⃣ 選擇場次與疏文類型", sub_options)
+
+gas_url, sheet_id, sheet_name, template_id = CONFIG_MAP[category][selected_event]
+
+st.info(f"📌 目前對應資料來源：**{sheet_name}** ｜ 套用 A3 橫式直書疏文範本")
+
+# 4. 讀取資料按鈕
+if st.button("🔄 讀取試算表名單", type="primary"):
+    if not gas_url:
+        st.error(f"尚未設定「{category}」對應的 GAS Web App 網址，請檢查 secrets.toml。")
+    else:
+        with st.spinner(f"正在從「{sheet_name}」載入資料..."):
+            res = requests.post(
+                gas_url,
+                json={"action": "get_records", "sheetId": sheet_id, "sheetName": sheet_name},
+                timeout=60,
+            ).json()
+            if res.get("status") == "success":
+                st.session_state.records = res["records"]
+                st.session_state.current_event = selected_event
+            else:
+                st.error(f"讀取失敗：{res.get('message')}")
+
+# 5. 顯示資料表並勾選要產出的名單
+if "records" in st.session_state and st.session_state.get("current_event") == selected_event:
+    df = pd.DataFrame(st.session_state.records)
+    if df.empty:
+        st.warning("目前工作表中沒有資料。")
+    else:
+        df.insert(0, "勾選產出", True)
+        display_cols = [c for c in df.columns if c != "_rowIndex"]
+        edited_df = st.data_editor(
+            df[display_cols],
+            use_container_width=True,
+            hide_index=True,
+            column_config={"勾選產出": st.column_config.CheckboxColumn("勾選產出", default=True)},
+        )
+
+        selected_rows = edited_df[edited_df["勾選產出"] == True].drop(columns=["勾選產出"]).to_dict("records")
+        st.write(f"已勾選 **{len(selected_rows)}** 筆資料準備產出疏文。")
+
+        # 6. 執行合併列印
+        if st.button("🖨️ 產出 A3 Word 疏文", disabled=len(selected_rows) == 0):
+            with st.spinner("正在套用 A3 橫式直書範本並進行合併列印，請稍候..."):
+                gen_res = requests.post(
+                    gas_url,
+                    json={
+                        "action": "generate_suwen",
+                        "templateId": template_id,
+                        "folderId": OUTPUT_FOLDER_ID,
+                        "titlePrefix": selected_event,
+                        "records": selected_rows,
+                    },
+                    timeout=180,
+                ).json()
+
+                if gen_res.get("status") == "success":
+                    files = gen_res["files"]
+                    st.success(f"✅ 成功產出 {len(files)} 份 A3 Word 疏文！")
+
+                    if len(files) == 1:
+                        file_bytes = base64.b64decode(files[0]["docxBase64"])
+                        st.download_button(
+                            label=f"⬇️ 下載 {files[0]['fileName']}",
+                            data=file_bytes,
+                            file_name=files[0]["fileName"],
+                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        )
+                    else:
+                        zip_buffer = io.BytesIO()
+                        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+                            for f in files:
+                                zf.writestr(f["fileName"], base64.b64decode(f["docxBase64"]))
+                        st.download_button(
+                            label=f"📦 打包下載全部 {len(files)} 份疏文 (.zip)",
+                            data=zip_buffer.getvalue(),
+                            file_name=f"{selected_event}_疏文批次檔.zip",
+                            mime="application/zip",
+                        )
+                else:
+                    st.error(f"產出失敗：{gen_res.get('message')}")
