@@ -92,10 +92,10 @@ with col2:
 
 gas_url, sheet_id, sheet_name, template_id = CONFIG_MAP[category][selected_event]
 
-st.info(
-    f"📌 目前對應資料來源：**{sheet_name}** ｜ "
-    f"範本 ID：`{template_id}` ｜ 整合輸出為單一 A3 Word 檔"
-)
+# st.info(
+#     f"📌 目前對應資料來源：**{sheet_name}** ｜ "
+#     f"範本 ID：`{template_id}` ｜ 整合輸出為單一 A3 Word 檔"
+# )
 
 # 4. 讀取資料按鈕
 if st.button("🔄 讀取試算表名單", type="primary"):
