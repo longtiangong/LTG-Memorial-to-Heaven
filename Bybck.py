@@ -1,11 +1,16 @@
-import streamlit as st
-import requests
-import pandas as pd
 import base64
-import zipfile
 import io
+import zipfile
 
-st.set_page_config(page_title="補運補財庫疏文自動產出系統 (A3)", page_icon="🏮", layout="wide")
+import pandas as pd
+import requests
+import streamlit as st
+
+st.set_page_config(
+    page_title="補運補財庫疏文自動產出系統 (A3)",
+    page_icon="🏮",
+    layout="wide",
+)
 
 # 1. 管理員密碼驗證
 if "authenticated" not in st.session_state:
@@ -87,7 +92,10 @@ with col2:
 
 gas_url, sheet_id, sheet_name, template_id = CONFIG_MAP[category][selected_event]
 
-st.info(f"📌 目前對應資料來源：**{sheet_name}** ｜ 套用 A3 橫式直書疏文範本")
+st.info(
+    f"📌 目前對應資料來源：**{sheet_name}** ｜ "
+    f"範本 ID：`{template_id}` ｜ 整合輸出為單一 A3 Word 檔"
+)
 
 # 4. 讀取資料按鈕
 if st.button("🔄 讀取試算表名單", type="primary"):
@@ -98,7 +106,11 @@ if st.button("🔄 讀取試算表名單", type="primary"):
             try:
                 resp = requests.post(
                     gas_url,
-                    json={"action": "get_records", "sheetId": sheet_id, "sheetName": sheet_name},
+                    json={
+                        "action": "get_records",
+                        "sheetId": sheet_id,
+                        "sheetName": sheet_name,
+                    },
                     timeout=60,
                 )
                 if not resp.text or not resp.text.strip().startswith("{"):
@@ -109,6 +121,7 @@ if st.button("🔄 讀取試算表名單", type="primary"):
                 if res.get("status") == "success":
                     st.session_state.records = res["records"]
                     st.session_state.current_event = selected_event
+                    st.session_state.pop("last_generated_files", None)
                 else:
                     st.error(f"讀取失敗：{res.get('message')}")
             except Exception as e:
@@ -126,57 +139,75 @@ if "records" in st.session_state and st.session_state.get("current_event") == se
             df[display_cols],
             use_container_width=True,
             hide_index=True,
-            column_config={"勾選產出": st.column_config.CheckboxColumn("勾選產出", default=True)},
+            key=f"editor_{category}_{selected_event}",
+            column_config={
+                "勾選產出": st.column_config.CheckboxColumn("勾選產出", default=True)
+            },
         )
 
-        selected_rows = edited_df[edited_df["勾選產出"] == True].drop(columns=["勾選產出"]).to_dict("records")
-        st.write(f"已勾選 **{len(selected_rows)}** 筆資料準備產出疏文。")
+        selected_rows = (
+            edited_df[edited_df["勾選產出"] == True]
+            .drop(columns=["勾選產出"])
+            .to_dict("records")
+        )
+        st.write(f"已勾選 **{len(selected_rows)}** 筆資料準備產出單一合併疏文。")
 
-        # 6. 執行合併列印
-        if st.button("🖨️ 產出 A3 Word 疏文", disabled=len(selected_rows) == 0):
-            with st.spinner("正在套用 A3 橫式直書範本並進行合併列印，請稍候..."):
-                try:
-                    gen_resp = requests.post(
-                        gas_url,
-                        json={
-                            "action": "generate_suwen",
-                            "templateId": template_id,
-                            "folderId": OUTPUT_FOLDER_ID,
-                            "titlePrefix": selected_event,
-                            "records": selected_rows,
-                        },
-                        timeout=180,
-                    )
-                    if not gen_resp.text or not gen_resp.text.strip().startswith("{"):
-                        st.error(f"產出非 JSON 回應 | HTTP {gen_resp.status_code} | URL: {gas_url}")
-                        st.code(gen_resp.text[:500] if gen_resp.text else "(空回應)")
-                        st.stop()
-                    gen_res = gen_resp.json()
-
-                    if gen_res.get("status") == "success":
-                        files = gen_res["files"]
-                        st.success(f"✅ 成功產出 {len(files)} 份 A3 Word 疏文！")
-
-                        if len(files) == 1:
-                            file_bytes = base64.b64decode(files[0]["docxBase64"])
-                            st.download_button(
-                                label=f"⬇️ 下載 {files[0]['fileName']}",
-                                data=file_bytes,
-                                file_name=files[0]["fileName"],
-                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        # 6. 執行單一文件合併產出
+        if st.button("🖨️ 產出 A3 Word 疏文（單一合併檔）", disabled=len(selected_rows) == 0):
+            if not gas_url:
+                st.error(f"尚未設定「{category}」對應的 GAS Web App 網址，請檢查 secrets.toml。")
+            else:
+                with st.spinner("正在整合至單一 A3 文件並匯出 Word，請稍候..."):
+                    try:
+                        gen_resp = requests.post(
+                            gas_url,
+                            json={
+                                "action": "generate_suwen",
+                                "templateId": template_id,
+                                "folderId": OUTPUT_FOLDER_ID,
+                                "titlePrefix": f"{category}_{selected_event}",
+                                "records": selected_rows,
+                            },
+                            timeout=180,
+                        )
+                        if not gen_resp.text or not gen_resp.text.strip().startswith("{"):
+                            st.error(
+                                f"產出非 JSON 回應 | HTTP {gen_resp.status_code} | URL: {gas_url}"
                             )
+                            st.code(gen_resp.text[:500] if gen_resp.text else "(空回應)")
+                            st.stop()
+                        gen_res = gen_resp.json()
+
+                        if gen_res.get("status") == "success":
+                            st.session_state.last_generated_files = gen_res.get("files", [])
                         else:
-                            zip_buffer = io.BytesIO()
-                            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                                for f in files:
-                                    zf.writestr(f["fileName"], base64.b64decode(f["docxBase64"]))
-                            st.download_button(
-                                label=f"📦 打包下載全部 {len(files)} 份疏文 (.zip)",
-                                data=zip_buffer.getvalue(),
-                                file_name=f"{selected_event}_疏文批次檔.zip",
-                                mime="application/zip",
-                            )
-                    else:
-                        st.error(f"產出失敗：{gen_res.get('message')}")
-                except Exception as e:
-                    st.error(f"產出連線發生錯誤：{e}")
+                            st.error(f"產出失敗：{gen_res.get('message')}")
+                    except Exception as e:
+                        st.error(f"產出連線發生錯誤：{e}")
+
+        # 7. 下載與檢視產出結果
+        generated_files = st.session_state.get("last_generated_files") or []
+        if generated_files:
+            st.success(f"✅ 已完成合併產出（共 {len(generated_files)} 份檔案）！")
+            if len(generated_files) == 1:
+                f_item = generated_files[0]
+                file_bytes = base64.b64decode(f_item["docxBase64"])
+                st.download_button(
+                    label=f"⬇️ 下載 {f_item['fileName']}",
+                    data=file_bytes,
+                    file_name=f_item["fileName"],
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+                if f_item.get("docUrl"):
+                    st.link_button("📄 在 Google 文件中開啟合併檔", f_item["docUrl"])
+            else:
+                zip_buffer = io.BytesIO()
+                with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for f_item in generated_files:
+                        zf.writestr(f_item["fileName"], base64.b64decode(f_item["docxBase64"]))
+                st.download_button(
+                    label=f"📦 打包下載全部 {len(generated_files)} 份疏文 (.zip)",
+                    data=zip_buffer.getvalue(),
+                    file_name=f"{selected_event}_疏文批次檔.zip",
+                    mime="application/zip",
+                )
