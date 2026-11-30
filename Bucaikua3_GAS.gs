@@ -1,3 +1,18 @@
+/**
+ * 首次部署或新增「Google Docs API」服務後，請在 GAS 編輯器手動執行一次此函式完成授權，
+ * 完成後請記得「部署 > 管理部署作業 > 編輯 > 新版本」。
+ */
+function testAuth() {
+  Logger.log("DriveApp 授權正常：" + DriveApp.getRootFolder().getName());
+  if (typeof Docs === "undefined" || !Docs.Documents) {
+    throw new Error("尚未在左側「服務」加入 Google Docs API（識別碼：Docs）。");
+  }
+  const doc = Docs.Documents.create({ title: "DocsAPI授權測試暫存檔_可刪除" });
+  Docs.Documents.get(doc.documentId);
+  DriveApp.getFileById(doc.documentId).setTrashed(true);
+  Logger.log("Google Docs API 授權正常！");
+}
+
 function doPost(e) {
   try {
     const params = JSON.parse(e.postData.contents);
@@ -46,30 +61,19 @@ function bycaikua3GetRecords(sheetId, sheetName) {
   return bycaikua3JsonResponse({ status: "success", headers: headers, records: records });
 }
 
-function bycaikua3OpenDocWithRetry(fileId, maxRetries = 4) {
-  let lastError = null;
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      Utilities.sleep(500 * attempt);
-      return DocumentApp.openById(fileId);
-    } catch (err) {
-      lastError = err;
-    }
-  }
-  throw new Error(
-    `openById 失敗（fileId: ${fileId}）：${lastError ? lastError.toString() : "未知錯誤"}`
-  );
-}
-
-function bycaikua3EscapeRegex(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function bycaikua3ReplaceRecordTags(body, rec) {
+function bycaikua3BuildTagMap(rec) {
   const noVal = rec["No"] ?? rec["No."] ?? "";
   const xinShiNvVal = rec["信士女"] ?? rec["信士/女"] ?? "";
   const mingVal = rec["本命坤命"] ?? rec["本命/坤命"] ?? "";
   const shengChenVal = rec["生辰"] ?? "";
+
+  const tagMap = {};
+
+  Object.entries(rec).forEach(([key, val]) => {
+    if (!key.startsWith("_")) {
+      tagMap[`«${key}»`] = String(val ?? "");
+    }
+  });
 
   const fixedTags = {
     "«No»": noVal,
@@ -88,35 +92,118 @@ function bycaikua3ReplaceRecordTags(body, rec) {
     "«歲次»": rec["歲次"] ?? ""
   };
 
-  Object.entries(rec).forEach(([key, val]) => {
-    if (!key.startsWith("_")) {
-      body.replaceText(bycaikua3EscapeRegex(`«${key}»`), String(val ?? ""));
+  Object.entries(fixedTags).forEach(([tag, val]) => {
+    tagMap[tag] = String(val ?? "");
+  });
+
+  return tagMap;
+}
+
+function bycaikua3BatchUpdateWithRetry(documentId, requests, maxRetries = 4) {
+  if (!requests || requests.length === 0) return;
+
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      Utilities.sleep(300 * attempt);
+      return Docs.Documents.batchUpdate({ requests: requests }, documentId);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw new Error(`Docs API batchUpdate 失敗（docId: ${documentId}）：${lastError}`);
+}
+
+function bycaikua3ReplaceAllTagsInDoc(documentId, rec) {
+  const tagMap = bycaikua3BuildTagMap(rec);
+  const requests = Object.entries(tagMap).map(([placeholder, replaceText]) => ({
+    replaceAllText: {
+      containsText: {
+        text: placeholder,
+        matchCase: true
+      },
+      replaceText: replaceText
+    }
+  }));
+  bycaikua3BatchUpdateWithRetry(documentId, requests);
+}
+
+/**
+ * 擷取文件 body 內可安全複製的純文字/段落內容（不含尾端換行符號）
+ * 作為分頁後接續每筆疏文的基礎內容
+ */
+function bycaikua3ExtractTemplatePlainBlocks(documentId) {
+  const doc = Docs.Documents.get(documentId);
+  const content = (doc.body && doc.body.content) || [];
+  const lines = [];
+
+  content.forEach((el) => {
+    if (el.paragraph && el.paragraph.elements) {
+      let lineText = "";
+      el.paragraph.elements.forEach((pe) => {
+        if (pe.textRun && typeof pe.textRun.content === "string") {
+          lineText += pe.textRun.content;
+        }
+      });
+      lines.push(lineText.replace(/\n$/, ""));
     }
   });
 
-  Object.entries(fixedTags).forEach(([tag, val]) => {
-    body.replaceText(bycaikua3EscapeRegex(tag), String(val ?? ""));
-  });
+  return lines.join("\n");
 }
 
-function bycaikua3AppendElement(targetBody, element) {
-  const type = element.getType();
+function bycaikua3AppendPageAndBlock(documentId, blockText) {
+  const doc = Docs.Documents.get(documentId);
+  const content = (doc.body && doc.body.content) || [];
+  const lastEl = content[content.length - 1];
+  const insertIndex = lastEl && lastEl.endIndex ? Math.max(1, lastEl.endIndex - 1) : 1;
 
-  if (type === DocumentApp.ElementType.PARAGRAPH) {
-    targetBody.appendParagraph(element.copy());
-  } else if (type === DocumentApp.ElementType.TABLE) {
-    targetBody.appendTable(element.copy());
-  } else if (type === DocumentApp.ElementType.LIST_ITEM) {
-    targetBody.appendListItem(element.copy());
-  } else if (type === DocumentApp.ElementType.HORIZONTAL_RULE) {
-    targetBody.appendHorizontalRule();
+  const requests = [
+    {
+      insertPageBreak: {
+        location: { index: insertIndex }
+      }
+    }
+  ];
+
+  if (blockText && blockText.length > 0) {
+    requests.push({
+      insertText: {
+        location: { index: insertIndex + 1 },
+        text: blockText
+      }
+    });
   }
+
+  bycaikua3BatchUpdateWithRetry(documentId, requests);
+}
+
+function bycaikua3ExportDocxBase64(fileId) {
+  const token = ScriptApp.getOAuthToken();
+  const exportUrl = `https://docs.google.com/feeds/download/documents/export/Export?id=${fileId}&exportFormat=docx`;
+  const resp = UrlFetchApp.fetch(exportUrl, {
+    headers: { Authorization: "Bearer " + token },
+    muteHttpExceptions: true
+  });
+
+  if (resp.getResponseCode() !== 200) {
+    throw new Error(`匯出 Word 失敗（HTTP ${resp.getResponseCode()}）：${resp.getContentText()}`);
+  }
+
+  return Utilities.base64Encode(resp.getBlob().getBytes());
 }
 
 function bycaikua3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   const list = Array.isArray(records) ? records : [];
   if (list.length === 0) {
     return bycaikua3JsonResponse({ status: "error", message: "沒有勾選任何資料可產出疏文。" });
+  }
+
+  if (typeof Docs === "undefined" || !Docs.Documents) {
+    return bycaikua3JsonResponse({
+      status: "error",
+      message: "請先在 GAS 編輯器左側「服務」加入 Google Docs API（識別碼：Docs）並重新部署。"
+    });
   }
 
   const folder = DriveApp.getFolderById(folderId);
@@ -126,51 +213,34 @@ function bycaikua3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   if (mimeType !== MimeType.GOOGLE_DOCS) {
     return bycaikua3JsonResponse({
       status: "error",
-      message: `範本檔不是原生 Google 文件（目前 MimeType：${mimeType}）。請在 Google 雲端硬碟開啟範本後點選「檔案 > 另存為 Google 文件」，再更新 secrets.toml 的範本 ID。`
+      message: `範本檔不是原生 Google 文件（目前 MimeType：${mimeType}）。請在 Google 雲端硬碟開啟範本後點選「檔案 > 另存為 Google 文件」，再更新範本 ID。`
     });
   }
 
+  const templateBlockText = bycaikua3ExtractTemplatePlainBlocks(templateId);
+
+  // 只建立唯一一份合併檔
   const mergedName = `${titlePrefix}_合併疏文_${list.length}筆`;
   const mergedFile = templateFile.makeCopy(mergedName, folder);
+  const mergedDocId = mergedFile.getId();
 
-  // 先開啟範本取得結構藍圖，再開啟合併檔進行替換與接續
-  const templateDoc = bycaikua3OpenDocWithRetry(templateId);
-  const templateBody = templateDoc.getBody();
-  const templateChildCount = templateBody.getNumChildren();
-  const templateElements = [];
-  for (let c = 0; c < templateChildCount; c++) {
-    templateElements.push(templateBody.getChild(c));
-  }
+  Utilities.sleep(600);
 
-  const mergedDoc = bycaikua3OpenDocWithRetry(mergedFile.getId());
-  const mergedBody = mergedDoc.getBody();
+  // 第 1 筆直接替換
+  bycaikua3ReplaceAllTagsInDoc(mergedDocId, list[0]);
 
-  // 第 1 筆直接套用
-  bycaikua3ReplaceRecordTags(mergedBody, list[0]);
-
-  // 第 2 筆起插入分頁符號並接續範本內容
+  // 第 2 筆起接續在同一個檔案內分頁並替換
   for (let i = 1; i < list.length; i++) {
-    mergedBody.appendPageBreak();
-    templateElements.forEach((el) => {
-      bycaikua3AppendElement(mergedBody, el);
-    });
-    bycaikua3ReplaceRecordTags(mergedBody, list[i]);
+    bycaikua3AppendPageAndBlock(mergedDocId, templateBlockText);
+    bycaikua3ReplaceAllTagsInDoc(mergedDocId, list[i]);
   }
-
-  mergedDoc.saveAndClose();
-
-  const token = ScriptApp.getOAuthToken();
-  const exportUrl = `https://docs.google.com/feeds/download/documents/export/Export?id=${mergedFile.getId()}&exportFormat=docx`;
-  const resp = UrlFetchApp.fetch(exportUrl, {
-    headers: { Authorization: "Bearer " + token }
-  });
 
   return bycaikua3JsonResponse({
     status: "success",
     files: [
       {
         fileName: `${mergedName}.docx`,
-        docxBase64: Utilities.base64Encode(resp.getBlob().getBytes()),
+        docxBase64: bycaikua3ExportDocxBase64(mergedDocId),
         docUrl: mergedFile.getUrl()
       }
     ]
