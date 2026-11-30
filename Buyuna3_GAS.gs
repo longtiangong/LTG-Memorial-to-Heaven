@@ -50,7 +50,10 @@ function buyuna3OpenDocWithRetry(fileId, maxRetries = 4) {
   let lastError = null;
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
-      Utilities.sleep(500 * attempt);
+      // 第一次嘗試不延遲，失敗重試時才 sleep
+      if (attempt > 1) {
+        Utilities.sleep(500 * (attempt - 1));
+      }
       return DocumentApp.openById(fileId);
     } catch (err) {
       lastError = err;
@@ -65,7 +68,10 @@ function buyuna3EscapeRegex(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function buyuna3ReplaceRecordTags(body, rec) {
+/**
+ * 預先編譯單筆資料的所有替換規則（避免在每個元素內重複計算正則表達式）
+ */
+function buyuna3BuildReplacements(rec) {
   const noVal = rec["No"] ?? rec["No."] ?? "";
   const xinShiNvVal = rec["信士女"] ?? rec["信士/女"] ?? "";
   const mingVal = rec["本命坤命"] ?? rec["本命/坤命"] ?? "";
@@ -88,26 +94,52 @@ function buyuna3ReplaceRecordTags(body, rec) {
     "«歲次»": rec["歲次"] ?? ""
   };
 
+  const rules = [];
+
   Object.entries(rec).forEach(([key, val]) => {
     if (!key.startsWith("_")) {
-      body.replaceText(buyuna3EscapeRegex(`«${key}»`), String(val ?? ""));
+      rules.push({
+        pattern: buyuna3EscapeRegex(`«${key}»`),
+        value: String(val ?? "")
+      });
     }
   });
 
   Object.entries(fixedTags).forEach(([tag, val]) => {
-    body.replaceText(buyuna3EscapeRegex(tag), String(val ?? ""));
+    rules.push({
+      pattern: buyuna3EscapeRegex(tag),
+      value: String(val ?? "")
+    });
   });
+
+  return rules;
+}
+
+/**
+ * 僅針對單一元素（Paragraph / Table / ListItem）進行替換，不掃描整份文件
+ */
+function buyuna3ReplaceElementTags(element, rules) {
+  const type = element.getType();
+  if (
+    type === DocumentApp.ElementType.PARAGRAPH ||
+    type === DocumentApp.ElementType.TABLE ||
+    type === DocumentApp.ElementType.LIST_ITEM
+  ) {
+    for (let r = 0; r < rules.length; r++) {
+      element.replaceText(rules[r].pattern, rules[r].value);
+    }
+  }
 }
 
 function buyuna3AppendElement(targetBody, element) {
   const type = element.getType();
 
   if (type === DocumentApp.ElementType.PARAGRAPH) {
-    targetBody.appendParagraph(element.copy());
+    targetBody.appendParagraph(element);
   } else if (type === DocumentApp.ElementType.TABLE) {
-    targetBody.appendTable(element.copy());
+    targetBody.appendTable(element);
   } else if (type === DocumentApp.ElementType.LIST_ITEM) {
-    targetBody.appendListItem(element.copy());
+    targetBody.appendListItem(element);
   } else if (type === DocumentApp.ElementType.HORIZONTAL_RULE) {
     targetBody.appendHorizontalRule();
   }
@@ -133,7 +165,7 @@ function buyuna3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   const mergedName = `${titlePrefix}_合併疏文_${list.length}筆`;
   const mergedFile = templateFile.makeCopy(mergedName, folder);
 
-  // 先開啟範本取得結構藍圖，再開啟合併檔進行替換與接續
+  // 取得範本結構藍圖
   const templateDoc = buyuna3OpenDocWithRetry(templateId);
   const templateBody = templateDoc.getBody();
   const templateChildCount = templateBody.getNumChildren();
@@ -145,16 +177,22 @@ function buyuna3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   const mergedDoc = buyuna3OpenDocWithRetry(mergedFile.getId());
   const mergedBody = mergedDoc.getBody();
 
-  // 第 1 筆直接套用
-  buyuna3ReplaceRecordTags(mergedBody, list[0]);
+  // 第 1 筆直接針對現有合併檔內容做替換（此時文件只有 1 頁，速度極快）
+  const firstRules = buyuna3BuildReplacements(list[0]);
+  for (let r = 0; r < firstRules.length; r++) {
+    mergedBody.replaceText(firstRules[r].pattern, firstRules[r].value);
+  }
 
-  // 第 2 筆起插入分頁符號並接續範本內容
+  // 第 2 筆起：先在記憶體中複製單一元素並替換完文字，再 append 到主文件
   for (let i = 1; i < list.length; i++) {
     mergedBody.appendPageBreak();
-    templateElements.forEach((el) => {
-      buyuna3AppendElement(mergedBody, el);
-    });
-    buyuna3ReplaceRecordTags(mergedBody, list[i]);
+    const rules = buyuna3BuildReplacements(list[i]);
+
+    for (let c = 0; c < templateElements.length; c++) {
+      const clonedEl = templateElements[c].copy();
+      buyuna3ReplaceElementTags(clonedEl, rules);
+      buyuna3AppendElement(mergedBody, clonedEl);
+    }
   }
 
   mergedDoc.saveAndClose();

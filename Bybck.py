@@ -168,7 +168,7 @@ if "records" in st.session_state and st.session_state.get("current_event") == se
                                 "titlePrefix": f"{category}_{selected_event}",
                                 "records": selected_rows,
                             },
-                            timeout=180,
+                            timeout=300,
                         )
                         if not gen_resp.text or not gen_resp.text.strip().startswith("{"):
                             st.error(
