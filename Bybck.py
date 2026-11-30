@@ -7,6 +7,7 @@ import zipfile
 
 from docx import Document
 from docx.oxml.ns import qn
+from docx.shared import Emu
 import pandas as pd
 import requests
 import streamlit as st
@@ -102,16 +103,31 @@ def _resolve_outframe_path() -> Path | None:
 
 # * 11301310 增加補財庫每頁外框
 def _extract_floating_drawings(outframe_path: Path) -> list:
-    frame_doc = Document(str(outframe_path))
     drawings = []
-    # 擷取正文與頁首中的浮動圖片節點 (w:drawing)
-    containers = [frame_doc.element.body]
-    for section in frame_doc.sections:
-        containers.append(section.header._element)
-    for container in containers:
-        for drawing in container.findall(f".//{qn('w:drawing')}"):
-            drawings.append(copy.deepcopy(drawing))
+    try:
+        frame_doc = Document(str(outframe_path))
+        containers = [frame_doc.element.body]
+        for section in frame_doc.sections:
+            try:
+                containers.append(section.header._element)
+            except Exception:
+                pass
+        for container in containers:
+            for drawing in container.findall(f".//{qn('w:drawing')}"):
+                drawings.append(copy.deepcopy(drawing))
+    except Exception:
+        pass
     return drawings
+
+
+# * 11301310 增加補財庫每頁外框
+def _safe_set_length_attr(dst_sec, attr_name: str, val) -> None:
+    if val is None:
+        return
+    try:
+        setattr(dst_sec, attr_name, Emu(int(round(float(val)))))
+    except Exception:
+        pass
 
 
 # * 11301310 增加補財庫每頁外框
@@ -120,24 +136,39 @@ def _copy_page_setup(src_doc: Document, dst_doc: Document) -> None:
         return
     src_sec = src_doc.sections[0]
     dst_sec = dst_doc.sections[0]
-    dst_sec.orientation = src_sec.orientation
-    dst_sec.page_width = src_sec.page_width
-    dst_sec.page_height = src_sec.page_height
-    dst_sec.top_margin = src_sec.top_margin
-    dst_sec.bottom_margin = src_sec.bottom_margin
-    dst_sec.left_margin = src_sec.left_margin
-    dst_sec.right_margin = src_sec.right_margin
-    dst_sec.header_distance = src_sec.header_distance
-    dst_sec.footer_distance = src_sec.footer_distance
+
+    try:
+        dst_sec.orientation = src_sec.orientation
+    except Exception:
+        pass
+
+    for attr in (
+        "page_width",
+        "page_height",
+        "top_margin",
+        "bottom_margin",
+        "left_margin",
+        "right_margin",
+        "header_distance",
+        "footer_distance",
+    ):
+        try:
+            val = getattr(src_sec, attr, None)
+            _safe_set_length_attr(dst_sec, attr, val)
+        except Exception:
+            pass
 
 
 # * 11301310 增加補財庫每頁外框
 def _attach_drawings_to_paragraph(paragraph, drawings: list) -> None:
     if not drawings:
         return
-    run = paragraph.add_run()
-    for d in drawings:
-        run._r.append(copy.deepcopy(d))
+    try:
+        run = paragraph.add_run()
+        for d in drawings:
+            run._r.append(copy.deepcopy(d))
+    except Exception:
+        pass
 
 
 # * 11301310 增加補財庫每頁外框
