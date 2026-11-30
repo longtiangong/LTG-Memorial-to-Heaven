@@ -1,18 +1,10 @@
-# * 11301310 增加補財庫每頁外框
 import base64
-import copy
 import io
-from pathlib import Path
 import zipfile
 
-from docx import Document
-from docx.oxml.ns import qn
-from docx.shared import Emu
 import pandas as pd
 import requests
 import streamlit as st
-
-OUTFRAME_FILENAME = "bucaiku_outframe.docx"
 
 st.set_page_config(
     page_title="補運補財庫疏文自動產出系統 (A3)",
@@ -88,144 +80,6 @@ CONFIG_MAP = {
     },
 }
 
-
-# * 11301310 增加補財庫每頁外框
-def _resolve_outframe_path() -> Path | None:
-    candidates = [
-        Path(__file__).resolve().parent / OUTFRAME_FILENAME,
-        Path.cwd() / OUTFRAME_FILENAME,
-    ]
-    for p in candidates:
-        if p.exists() and p.is_file():
-            return p
-    return None
-
-
-# * 11301310 增加補財庫每頁外框
-def _extract_floating_drawings(outframe_path: Path) -> list:
-    drawings = []
-    try:
-        frame_doc = Document(str(outframe_path))
-        containers = [frame_doc.element.body]
-        for section in frame_doc.sections:
-            try:
-                containers.append(section.header._element)
-            except Exception:
-                pass
-        for container in containers:
-            for drawing in container.findall(f".//{qn('w:drawing')}"):
-                drawings.append(copy.deepcopy(drawing))
-    except Exception:
-        pass
-    return drawings
-
-
-# * 11301310 增加補財庫每頁外框
-def _safe_set_length_attr(dst_sec, attr_name: str, val) -> None:
-    if val is None:
-        return
-    try:
-        setattr(dst_sec, attr_name, Emu(int(round(float(val)))))
-    except Exception:
-        pass
-
-
-# * 11301310 增加補財庫每頁外框
-def _copy_page_setup(src_doc: Document, dst_doc: Document) -> None:
-    if not src_doc.sections or not dst_doc.sections:
-        return
-    src_sec = src_doc.sections[0]
-    dst_sec = dst_doc.sections[0]
-
-    try:
-        dst_sec.orientation = src_sec.orientation
-    except Exception:
-        pass
-
-    for attr in (
-        "page_width",
-        "page_height",
-        "top_margin",
-        "bottom_margin",
-        "left_margin",
-        "right_margin",
-        "header_distance",
-        "footer_distance",
-    ):
-        try:
-            val = getattr(src_sec, attr, None)
-            _safe_set_length_attr(dst_sec, attr, val)
-        except Exception:
-            pass
-
-
-# * 11301310 增加補財庫每頁外框
-def _attach_drawings_to_paragraph(paragraph, drawings: list) -> None:
-    if not drawings:
-        return
-    try:
-        run = paragraph.add_run()
-        for d in drawings:
-            run._r.append(copy.deepcopy(d))
-    except Exception:
-        pass
-
-
-# * 11301310 增加補財庫每頁外框
-def merge_bucaiku_docx_with_outframe(
-    generated_files: list[dict], merged_filename: str
-) -> tuple[bytes, str | None]:
-    outframe_path = _resolve_outframe_path()
-    drawings = _extract_floating_drawings(outframe_path) if outframe_path else []
-
-    merged_doc = None
-    doc_url = None
-    page_anchor_paragraphs = []
-
-    for idx, f_item in enumerate(generated_files):
-        if not doc_url and f_item.get("docUrl"):
-            doc_url = f_item.get("docUrl")
-
-        raw_bytes = base64.b64decode(f_item["docxBase64"])
-        src_doc = Document(io.BytesIO(raw_bytes))
-
-        if merged_doc is None:
-            merged_doc = Document(io.BytesIO(raw_bytes))
-            _copy_page_setup(src_doc, merged_doc)
-            first_para = (
-                merged_doc.paragraphs[0]
-                if merged_doc.paragraphs
-                else merged_doc.add_paragraph()
-            )
-            page_anchor_paragraphs.append(first_para)
-        else:
-            merged_doc.add_page_break()
-            anchor_para = merged_doc.add_paragraph()
-            page_anchor_paragraphs.append(anchor_para)
-
-            for child in src_doc.element.body:
-                tag = child.tag
-                if tag == qn("w:p"):
-                    merged_doc.element.body.append(copy.deepcopy(child))
-                elif tag == qn("w:tbl"):
-                    merged_doc.element.body.append(copy.deepcopy(child))
-
-    if merged_doc is not None and drawings:
-        for p in page_anchor_paragraphs:
-            _attach_drawings_to_paragraph(p, drawings)
-
-    out_buf = io.BytesIO()
-    if merged_doc is not None:
-        merged_doc.save(out_buf)
-    else:
-        fallback_doc = Document()
-        if drawings:
-            _attach_drawings_to_paragraph(fallback_doc.add_paragraph(), drawings)
-        fallback_doc.save(out_buf)
-
-    return out_buf.getvalue(), doc_url
-
-
 st.title("📜 補運補財庫疏文自動產出系統 (A3)")
 
 # 3. 雙層下拉選單
@@ -237,6 +91,11 @@ with col2:
     selected_event = st.selectbox("2️⃣ 選擇場次與疏文類型", sub_options)
 
 gas_url, sheet_id, sheet_name, template_id = CONFIG_MAP[category][selected_event]
+
+# st.info(
+#     f"📌 目前對應資料來源：**{sheet_name}** ｜ "
+#     f"範本 ID：`{template_id}` ｜ 整合輸出為單一 A3 Word 檔"
+# )
 
 # 4. 讀取資料按鈕
 if st.button("🔄 讀取試算表名單", type="primary"):
@@ -320,26 +179,7 @@ if "records" in st.session_state and st.session_state.get("current_event") == se
                         gen_res = gen_resp.json()
 
                         if gen_res.get("status") == "success":
-                            raw_files = gen_res.get("files", [])
-                            # * 11301310 增加補財庫每頁外框
-                            if category == "補財庫" and raw_files:
-                                merged_name = f"{category}_{selected_event}_合併疏文_{len(selected_rows)}筆.docx"
-                                merged_bytes, first_doc_url = merge_bucaiku_docx_with_outframe(
-                                    raw_files, merged_name
-                                )
-                                if not _resolve_outframe_path():
-                                    st.warning(
-                                        f"⚠️ 找不到 `{OUTFRAME_FILENAME}`，已合併疏文但未附加外部浮動圖片外框。"
-                                    )
-                                st.session_state.last_generated_files = [
-                                    {
-                                        "fileName": merged_name,
-                                        "docxBase64": base64.b64encode(merged_bytes).decode("utf-8"),
-                                        "docUrl": first_doc_url,
-                                    }
-                                ]
-                            else:
-                                st.session_state.last_generated_files = raw_files
+                            st.session_state.last_generated_files = gen_res.get("files", [])
                         else:
                             st.error(f"產出失敗：{gen_res.get('message')}")
                     except Exception as e:
