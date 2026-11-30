@@ -1,6 +1,7 @@
 /**
- * 不要擷取純文字重新插入，直接讀取範本文件的 body.content 結構，此版本OK
-*/
+ * 86筆OK，
+ * 
+ */
 function testAuth() {
   Logger.log("DriveApp 授權正常：" + DriveApp.getRootFolder().getName());
   if (typeof Docs === "undefined" || !Docs.Documents) {
@@ -98,19 +99,41 @@ function bycaikua3BuildTagMap(rec) {
   return tagMap;
 }
 
+function bycaikua3ApplyTagMapToText(text, tagMap) {
+  if (!text || !tagMap) return text;
+  let result = text;
+  Object.entries(tagMap).forEach(([placeholder, replaceText]) => {
+    if (result.indexOf(placeholder) !== -1) {
+      result = result.split(placeholder).join(replaceText);
+    }
+  });
+  return result;
+}
+
 function bycaikua3BatchUpdateWithRetry(documentId, requests, maxRetries = 4) {
   if (!requests || requests.length === 0) return;
 
-  let lastError = null;
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      Utilities.sleep(300 * attempt);
-      return Docs.Documents.batchUpdate({ requests: requests }, documentId);
-    } catch (err) {
-      lastError = err;
+  // 若單次請求數量龐大，自動分塊送出避免超過 Docs API 單次 payload 上限
+  const CHUNK_SIZE = 400;
+  for (let offset = 0; offset < requests.length; offset += CHUNK_SIZE) {
+    const chunk = requests.slice(offset, offset + CHUNK_SIZE);
+    let lastError = null;
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        Docs.Documents.batchUpdate({ requests: chunk }, documentId);
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (attempt < maxRetries) {
+          Utilities.sleep(250 * attempt);
+        }
+      }
+    }
+    if (lastError) {
+      throw new Error(`Docs API batchUpdate 失敗（docId: ${documentId}）：${lastError}`);
     }
   }
-  throw new Error(`Docs API batchUpdate 失敗（docId: ${documentId}）：${lastError}`);
 }
 
 function bycaikua3ReplaceAllTagsInDoc(documentId, rec) {
@@ -127,9 +150,6 @@ function bycaikua3ReplaceAllTagsInDoc(documentId, rec) {
   bycaikua3BatchUpdateWithRetry(documentId, requests);
 }
 
-/**
- * 清理段落樣式，保留字體、對齊、縮排、行距等所有排版格式，並移除唯讀欄位
- */
 function bycaikua3CleanParagraphStyle(style) {
   if (!style) return null;
   const copy = JSON.parse(JSON.stringify(style));
@@ -137,9 +157,6 @@ function bycaikua3CleanParagraphStyle(style) {
   return copy;
 }
 
-/**
- * 清理文字樣式，保留字型、大小、粗體、斜體、底線、顏色等完整格式
- */
 function bycaikua3CleanTextStyle(style) {
   if (!style) return null;
   const copy = JSON.parse(JSON.stringify(style));
@@ -148,10 +165,10 @@ function bycaikua3CleanTextStyle(style) {
 }
 
 /**
- * 將單一段落的文字與完整樣式（段落樣式 + 各片段文字樣式）寫入指定 index
- * 回傳寫入後的新游標 index
+ * 將單一段落的文字（已套用該筆資料的 tagMap 替換）與完整樣式寫入指定 startIndex
+ * 注意：pe.textRun.content 本身已含結尾 '\n'，只有最後一個區塊才需去除尾端 '\n'
  */
-function bycaikua3WriteFormattedParagraph(requests, paragraph, startIndex, isLastInDoc) {
+function bycaikua3WriteFormattedParagraph(requests, paragraph, startIndex, isLastInSegment, tagMap) {
   let cursor = startIndex;
   const elements = paragraph.elements || [];
   let fullText = "";
@@ -160,7 +177,10 @@ function bycaikua3WriteFormattedParagraph(requests, paragraph, startIndex, isLas
   elements.forEach((pe) => {
     if (pe.textRun && typeof pe.textRun.content === "string") {
       let text = pe.textRun.content;
-      if (isLastInDoc) {
+      if (tagMap) {
+        text = bycaikua3ApplyTagMapToText(text, tagMap);
+      }
+      if (isLastInSegment) {
         text = text.replace(/\n$/, "");
       }
       if (text.length > 0) {
@@ -191,7 +211,7 @@ function bycaikua3WriteFormattedParagraph(requests, paragraph, startIndex, isLas
       updateParagraphStyle: {
         range: {
           startIndex: startIndex,
-          endIndex: isLastInDoc ? pEnd : Math.max(startIndex + 1, pEnd)
+          endIndex: isLastInSegment ? pEnd : Math.max(startIndex + 1, pEnd)
         },
         paragraphStyle: pStyle,
         fields: "*"
@@ -217,177 +237,222 @@ function bycaikua3WriteFormattedParagraph(requests, paragraph, startIndex, isLas
   return cursor;
 }
 
-/**
- * 在文件尾端插入分頁符號，並完整複製範本的排版結構（含段落樣式、字型大小、表格框線、儲存格樣式）
- */
-function bycaikua3AppendFormattedTemplatePage(targetDocId, templateDoc) {
-  const targetDoc = Docs.Documents.get(targetDocId);
-  const targetContent = (targetDoc.body && targetDoc.body.content) || [];
-  const lastTargetEl = targetContent[targetContent.length - 1];
-  const pageBreakIndex = lastTargetEl && lastTargetEl.endIndex
-    ? Math.max(1, lastTargetEl.endIndex - 1)
-    : 1;
+function bycaikua3GetDocEndIndex(doc) {
+  const content = (doc.body && doc.body.content) || [];
+  const lastEl = content[content.length - 1];
+  return lastEl && lastEl.endIndex ? Math.max(1, lastEl.endIndex - 1) : 1;
+}
 
-  // 1. 先插入分頁符號
-  bycaikua3BatchUpdateWithRetry(targetDocId, [
-    {
-      insertPageBreak: {
-        location: { index: pageBreakIndex }
-      }
-    }
-  ]);
+/**
+ * 一次將第 2 筆至最後一筆的所有頁面（含分頁符號、段落樣式、字型、表格與該筆資料內容）
+ * 批次寫入目標文件，將 Docs.Documents.get 降到最低，86 筆以上也能在數秒內完成
+ */
+function bycaikua3AppendAllRemainingPages(targetDocId, templateDoc, remainingRecords) {
+  if (!remainingRecords || remainingRecords.length === 0) return;
 
   const templateContent = (templateDoc.body && templateDoc.body.content) || [];
-  // 過濾掉開頭的 sectionBreak
   const blocks = templateContent.filter((el) => el.paragraph || el.table);
+  const hasTable = blocks.some((el) => Boolean(el.table));
 
-  for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-    const el = blocks[bIdx];
-    const isLastBlock = bIdx === blocks.length - 1;
+  // 取得第 1 筆替換完成後的文件結尾位置
+  let doc = Docs.Documents.get(targetDocId);
+  let insertIdx = bycaikua3GetDocEndIndex(doc);
 
-    // 每次插入區塊前取得最新文件尾端位置，確保 index 絕對精準
-    const curDoc = Docs.Documents.get(targetDocId);
-    const curContent = (curDoc.body && curDoc.body.content) || [];
-    const curLastEl = curContent[curContent.length - 1];
-    const insertIdx = curLastEl && curLastEl.endIndex
-      ? Math.max(1, curLastEl.endIndex - 1)
-      : 1;
+  // 【高速路徑】若範本為純段落結構（無表格），全程免再呼叫 Docs.Documents.get，一次批次送出全部頁面
+  if (!hasTable) {
+    const allReqs = [];
 
-    if (el.paragraph) {
-      const reqs = [];
-      bycaikua3WriteFormattedParagraph(reqs, el.paragraph, insertIdx, isLastBlock);
-      if (reqs.length > 0) {
-        bycaikua3BatchUpdateWithRetry(targetDocId, reqs);
+    for (let rIdx = 0; rIdx < remainingRecords.length; rIdx++) {
+      const isLastRecord = rIdx === remainingRecords.length - 1;
+      const tagMap = bycaikua3BuildTagMap(remainingRecords[rIdx]);
+
+      // 插入分頁符號（佔用 1 個字元位置）
+      allReqs.push({
+        insertPageBreak: {
+          location: { index: insertIdx }
+        }
+      });
+      insertIdx += 1;
+
+      for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+        const isVeryLastBlock = isLastRecord && (bIdx === blocks.length - 1);
+        insertIdx = bycaikua3WriteFormattedParagraph(
+          allReqs,
+          blocks[bIdx].paragraph,
+          insertIdx,
+          isVeryLastBlock,
+          tagMap
+        );
       }
-    } else if (el.table) {
-      const table = el.table;
-      const rows = table.rows || (table.tableRows ? table.tableRows.length : 0);
-      const cols = table.columns || (table.tableRows && table.tableRows[0] && table.tableRows[0].tableCells
-        ? table.tableRows[0].tableCells.length
-        : 0);
+    }
 
-      if (rows > 0 && cols > 0) {
-        // 2. 插入相同行列數的表格
-        bycaikua3BatchUpdateWithRetry(targetDocId, [
-          {
-            insertTable: {
-              rows: rows,
-              columns: cols,
-              location: { index: insertIdx }
-            }
-          }
-        ]);
+    bycaikua3BatchUpdateWithRetry(targetDocId, allReqs);
+    return;
+  }
 
-        // 3. 重新讀取剛建立的表格，取得每個儲存格的實際 startIndex 與 tableStartLocation
-        const afterTableDoc = Docs.Documents.get(targetDocId);
-        const afterContent = (afterTableDoc.body && afterTableDoc.body.content) || [];
-        let createdTableEl = null;
-        for (let k = afterContent.length - 1; k >= 0; k--) {
-          if (afterContent[k].table) {
-            createdTableEl = afterContent[k];
-            break;
-          }
+  // 【含表格路徑】逐筆建立分頁與表格結構，並直接填入該筆替換後的文字
+  for (let rIdx = 0; rIdx < remainingRecords.length; rIdx++) {
+    const isLastRecord = rIdx === remainingRecords.length - 1;
+    const tagMap = bycaikua3BuildTagMap(remainingRecords[rIdx]);
+
+    bycaikua3BatchUpdateWithRetry(targetDocId, [
+      {
+        insertPageBreak: {
+          location: { index: insertIdx }
+        }
+      }
+    ]);
+    insertIdx += 1;
+
+    let pendingParagraphReqs = [];
+
+    for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+      const el = blocks[bIdx];
+      const isVeryLastBlock = isLastRecord && (bIdx === blocks.length - 1);
+
+      if (el.paragraph) {
+        insertIdx = bycaikua3WriteFormattedParagraph(
+          pendingParagraphReqs,
+          el.paragraph,
+          insertIdx,
+          isVeryLastBlock,
+          tagMap
+        );
+      } else if (el.table) {
+        if (pendingParagraphReqs.length > 0) {
+          bycaikua3BatchUpdateWithRetry(targetDocId, pendingParagraphReqs);
+          pendingParagraphReqs = [];
         }
 
-        if (createdTableEl && createdTableEl.table) {
-          const tableStartIdx = createdTableEl.startIndex;
-          const styleReqs = [];
+        const table = el.table;
+        const rows = table.rows || (table.tableRows ? table.tableRows.length : 0);
+        const cols = table.columns || (table.tableRows && table.tableRows[0] && table.tableRows[0].tableCells
+          ? table.tableRows[0].tableCells.length
+          : 0);
 
-          // 套用欄寬屬性
-          if (table.tableStyle && Array.isArray(table.tableStyle.tableColumnProperties)) {
-            table.tableStyle.tableColumnProperties.forEach((colProp, colIdx) => {
-              if (colProp && colProp.width) {
+        if (rows > 0 && cols > 0) {
+          bycaikua3BatchUpdateWithRetry(targetDocId, [
+            {
+              insertTable: {
+                rows: rows,
+                columns: cols,
+                location: { index: insertIdx }
+              }
+            }
+          ]);
+
+          const afterTableDoc = Docs.Documents.get(targetDocId);
+          const afterContent = (afterTableDoc.body && afterTableDoc.body.content) || [];
+          let createdTableEl = null;
+          for (let k = afterContent.length - 1; k >= 0; k--) {
+            if (afterContent[k].table) {
+              createdTableEl = afterContent[k];
+              break;
+            }
+          }
+
+          if (createdTableEl && createdTableEl.table) {
+            const tableStartIdx = createdTableEl.startIndex;
+            const styleReqs = [];
+
+            if (table.tableStyle && Array.isArray(table.tableStyle.tableColumnProperties)) {
+              table.tableStyle.tableColumnProperties.forEach((colProp, colIdx) => {
+                if (colProp && colProp.width) {
+                  styleReqs.push({
+                    updateTableColumnProperties: {
+                      tableStartLocation: { index: tableStartIdx },
+                      columnIndices: [colIdx],
+                      tableColumnProperties: {
+                        widthType: colProp.widthType || "FIXED_WIDTH",
+                        width: colProp.width
+                      },
+                      fields: "*"
+                    }
+                  });
+                }
+              });
+            }
+
+            (table.tableRows || []).forEach((tRow, rowIdx) => {
+              if (tRow.tableRowStyle && tRow.tableRowStyle.minRowHeight) {
                 styleReqs.push({
-                  updateTableColumnProperties: {
+                  updateTableRowStyle: {
                     tableStartLocation: { index: tableStartIdx },
-                    columnIndices: [colIdx],
-                    tableColumnProperties: {
-                      widthType: colProp.widthType || "FIXED_WIDTH",
-                      width: colProp.width
+                    rowIndices: [rowIdx],
+                    tableRowStyle: {
+                      minRowHeight: tRow.tableRowStyle.minRowHeight
                     },
                     fields: "*"
                   }
                 });
               }
             });
-          }
 
-          // 套用列高屬性
-          (table.tableRows || []).forEach((tRow, rIdx) => {
-            if (tRow.tableRowStyle && tRow.tableRowStyle.minRowHeight) {
-              styleReqs.push({
-                updateTableRowStyle: {
-                  tableStartLocation: { index: tableStartIdx },
-                  rowIndices: [rIdx],
-                  tableRowStyle: {
-                    minRowHeight: tRow.tableRowStyle.minRowHeight
-                  },
-                  fields: "*"
-                }
-              });
-            }
-          });
+            const srcRows = table.tableRows || [];
+            const dstRows = createdTableEl.table.tableRows || [];
 
-          // 從右下角往左上角反向填入儲存格內容與儲存格框線/背景樣式，避免 index 位移
-          const srcRows = table.tableRows || [];
-          const dstRows = createdTableEl.table.tableRows || [];
+            for (let r = srcRows.length - 1; r >= 0; r--) {
+              const srcCells = (srcRows[r] && srcRows[r].tableCells) || [];
+              const dstCells = (dstRows[r] && dstRows[r].tableCells) || [];
 
-          for (let r = srcRows.length - 1; r >= 0; r--) {
-            const srcCells = (srcRows[r] && srcRows[r].tableCells) || [];
-            const dstCells = (dstRows[r] && dstRows[r].tableCells) || [];
+              for (let c = srcCells.length - 1; c >= 0; c--) {
+                const srcCell = srcCells[c];
+                const dstCell = dstCells[c];
+                if (!srcCell || !dstCell) continue;
 
-            for (let c = srcCells.length - 1; c >= 0; c--) {
-              const srcCell = srcCells[c];
-              const dstCell = dstCells[c];
-              if (!srcCell || !dstCell) continue;
-
-              // 套用儲存格樣式（框線、底色、內距、垂直對齊）
-              if (srcCell.tableCellStyle) {
-                const cellStyleCopy = JSON.parse(JSON.stringify(srcCell.tableCellStyle));
-                styleReqs.push({
-                  updateTableCellStyle: {
-                    tableRange: {
-                      tableCellLocation: {
-                        tableStartLocation: { index: tableStartIdx },
-                        rowIndex: r,
-                        columnIndex: c
+                if (srcCell.tableCellStyle) {
+                  styleReqs.push({
+                    updateTableCellStyle: {
+                      tableRange: {
+                        tableCellLocation: {
+                          tableStartLocation: { index: tableStartIdx },
+                          rowIndex: r,
+                          columnIndex: c
+                        },
+                        rowSpan: 1,
+                        columnSpan: 1
                       },
-                      rowSpan: 1,
-                      columnSpan: 1
-                    },
-                    tableCellStyle: cellStyleCopy,
-                    fields: "*"
-                  }
-                });
-              }
+                      tableCellStyle: JSON.parse(JSON.stringify(srcCell.tableCellStyle)),
+                      fields: "*"
+                    }
+                  });
+                }
 
-              // 填入儲存格內各段落文字與樣式
-              const dstCellParagraph = dstCell.content && dstCell.content[0];
-              const cellStartIdx = dstCellParagraph && dstCellParagraph.startIndex
-                ? dstCellParagraph.startIndex
-                : null;
+                const dstCellParagraph = dstCell.content && dstCell.content[0];
+                const cellStartIdx = dstCellParagraph && dstCellParagraph.startIndex
+                  ? dstCellParagraph.startIndex
+                  : null;
 
-              if (cellStartIdx !== null && Array.isArray(srcCell.content)) {
-                const cellParagraphs = srcCell.content.filter((item) => item.paragraph);
-                let cellCursor = cellStartIdx;
-                cellParagraphs.forEach((pItem, pIdx) => {
-                  const isLastCellPara = pIdx === cellParagraphs.length - 1;
-                  cellCursor = bycaikua3WriteFormattedParagraph(
-                    styleReqs,
-                    pItem.paragraph,
-                    cellCursor,
-                    isLastCellPara
-                  );
-                });
+                if (cellStartIdx !== null && Array.isArray(srcCell.content)) {
+                  const cellParagraphs = srcCell.content.filter((item) => item.paragraph);
+                  let cellCursor = cellStartIdx;
+                  cellParagraphs.forEach((pItem, pIdx) => {
+                    const isLastCellPara = pIdx === cellParagraphs.length - 1;
+                    cellCursor = bycaikua3WriteFormattedParagraph(
+                      styleReqs,
+                      pItem.paragraph,
+                      cellCursor,
+                      isLastCellPara,
+                      tagMap
+                    );
+                  });
+                }
               }
             }
-          }
 
-          if (styleReqs.length > 0) {
-            bycaikua3BatchUpdateWithRetry(targetDocId, styleReqs);
+            if (styleReqs.length > 0) {
+              bycaikua3BatchUpdateWithRetry(targetDocId, styleReqs);
+            }
+
+            const updatedDoc = Docs.Documents.get(targetDocId);
+            insertIdx = bycaikua3GetDocEndIndex(updatedDoc);
           }
         }
       }
+    }
+
+    if (pendingParagraphReqs.length > 0) {
+      bycaikua3BatchUpdateWithRetry(targetDocId, pendingParagraphReqs);
     }
   }
 }
@@ -431,23 +496,18 @@ function bycaikua3GenerateSuwen(templateId, folderId, titlePrefix, records) {
     });
   }
 
-  // 讀取完整範本結構（含字型、段落排版、表格框線與儲存格樣式）
   const templateDoc = Docs.Documents.get(templateId);
 
-  // 只建立唯一一份合併檔
   const mergedName = `${titlePrefix}_合併疏文_${list.length}筆`;
   const mergedFile = templateFile.makeCopy(mergedName, folder);
   const mergedDocId = mergedFile.getId();
 
-  Utilities.sleep(600);
-
   // 第 1 筆直接替換
   bycaikua3ReplaceAllTagsInDoc(mergedDocId, list[0]);
 
-  // 第 2 筆起：插入分頁並完整複製範本格式後再替換標籤
-  for (let i = 1; i < list.length; i++) {
-    bycaikua3AppendFormattedTemplatePage(mergedDocId, templateDoc);
-    bycaikua3ReplaceAllTagsInDoc(mergedDocId, list[i]);
+  // 第 2 筆至最後一筆一次批次建立與填入資料
+  if (list.length > 1) {
+    bycaikua3AppendAllRemainingPages(mergedDocId, templateDoc, list.slice(1));
   }
 
   return bycaikua3JsonResponse({
