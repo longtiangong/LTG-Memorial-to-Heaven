@@ -34,6 +34,7 @@ jobs:
           const appUrls = [
             'https://ltggma3.streamlit.app/?embed=true',
             'https://ltgtsa3.streamlit.app/?embed=true',
+            'https://ltgbybcka3.streamlit.app/?embed=true',
             'https://ltgcheckgmts.streamlit.app/?embed=true',
           ];
 
