@@ -12,6 +12,12 @@ const JIGAIA3_HEADERS = [
   "各年生肖星煞"
 ];
 
+function jigaia3NormalizeHeader(header) {
+  return String(header)
+    .normalize("NFKC")
+    .replace(/[\s\u200B-\u200D\uFEFF]/g, "");
+}
+
 function testAuth() {
   Logger.log("DriveApp 授權正常：" + DriveApp.getRootFolder().getName());
   if (typeof Docs === "undefined" || !Docs.Documents) {
@@ -59,25 +65,32 @@ function jigaia3GetRecords(sheetId, sheetName) {
     return jigaia3JsonResponse({ status: "success", headers: [], records: [] });
   }
 
-  const headers = data[0].map((h) => h.trim());
-  const headersMatch = headers.length === JIGAIA3_HEADERS.length &&
-    JIGAIA3_HEADERS.every((header, index) => headers[index] === header);
+  const actualHeaders = data[0].map((header) => String(header).trim());
+  const normalizedHeaders = actualHeaders.map(jigaia3NormalizeHeader);
+  const expectedHeaders = JIGAIA3_HEADERS.map(jigaia3NormalizeHeader);
+  const headersMatch = normalizedHeaders.length === expectedHeaders.length &&
+    expectedHeaders.every((header, index) => normalizedHeaders[index] === header);
   if (!headersMatch) {
     return jigaia3JsonResponse({
       status: "error",
-      message: "祭改工作表欄位必須依序為：" + JIGAIA3_HEADERS.join("、")
+      message: "祭改工作表欄位數量或順序不符。預期：" +
+        JIGAIA3_HEADERS.join("、") + "；實際：" + actualHeaders.join("、")
     });
   }
 
   const records = data.slice(1).map((row) => {
     const obj = {};
-    headers.forEach((h, i) => {
-      if (h) obj[h] = row[i];
+    JIGAIA3_HEADERS.forEach((header, index) => {
+      obj[header] = row[index];
     });
     return obj;
   });
 
-  return jigaia3JsonResponse({ status: "success", headers: headers, records: records });
+  return jigaia3JsonResponse({
+    status: "success",
+    headers: JIGAIA3_HEADERS,
+    records: records
+  });
 }
 
 function jigaia3BuildTagMap(rec) {
