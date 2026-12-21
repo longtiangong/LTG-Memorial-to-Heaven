@@ -10,6 +10,7 @@
 > - 補運和補財庫疏文A3輸出 Bybck.py
 >   - 補運
 >   - 補財庫
+> - 十二月祭改疏文A3輸出 JIgai.py
 
 ==光明燈疏文A3輸出==
 > 分成兩部份
@@ -55,6 +56,29 @@ TAISUI_SHEET_300_ID = "待提供"
 不要將真實 ID 或 API 金鑰貼入此 README 或提交到 Git。光明燈上架確認
 目前使用 `SHEET_300_ID`、`SHEET_500_ID`、`WEB_APP_URL` 及 `GAS_API_KEY`；
 太歲工作表尚未整合，取得 ID 後再設定及開放功能。
+
+## 十二月祭改疏文設定
+
+在本機 `.streamlit/secrets.toml` 或 Streamlit Community Cloud Secrets 設定：
+
+```toml
+ADMIN_PASSWORD = "請在本機設定"
+
+[gas]
+JIGAIA3_GAS_URL = "待提供"
+
+[sheets]
+JIGAIA3_SHEET_ID = "待提供"
+
+[templates]
+JIGAIA3_DOC_ID = "待提供"
+
+[drive]
+OUTPUT_FOLDER_ID = "待提供"
+```
+
+將 `Jigaia3_GAS.gs` 部署為 GAS Web App，並啟用 Google Docs API 進階服務；
+資料工作表名稱為「十二月祭改總表」。請勿將實際密碼或 Google ID 提交至 Git。
 
 
 ==燈殻燈名姓名確認==
