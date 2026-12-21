@@ -65,16 +65,19 @@ function jigaia3GetRecords(sheetId, sheetName) {
     return jigaia3JsonResponse({ status: "success", headers: [], records: [] });
   }
 
-  const actualHeaders = data[0].map((header) => String(header).trim());
+  const actualHeaders = data[0]
+    .slice(0, JIGAIA3_HEADERS.length)
+    .map((header) => String(header).trim());
   const normalizedHeaders = actualHeaders.map(jigaia3NormalizeHeader);
   const expectedHeaders = JIGAIA3_HEADERS.map(jigaia3NormalizeHeader);
-  const headersMatch = normalizedHeaders.length === expectedHeaders.length &&
+  const headersMatch = data[0].length >= expectedHeaders.length &&
+    normalizedHeaders.length === expectedHeaders.length &&
     expectedHeaders.every((header, index) => normalizedHeaders[index] === header);
   if (!headersMatch) {
     return jigaia3JsonResponse({
       status: "error",
-      message: "祭改工作表欄位數量或順序不符。預期：" +
-        JIGAIA3_HEADERS.join("、") + "；實際：" + actualHeaders.join("、")
+      message: "祭改工作表 A-K 欄位順序不符。預期：" +
+        JIGAIA3_HEADERS.join("、") + "；實際 A-K：" + actualHeaders.join("、")
     });
   }
 
