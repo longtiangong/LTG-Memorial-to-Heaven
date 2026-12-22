@@ -12,6 +12,9 @@ const JIGAIA3_HEADERS = [
   "各年生肖星煞"
 ];
 
+const JIGAIA3_A4_PORTRAIT = { width: 595.28, height: 841.89 };
+const JIGAIA3_A4_LANDSCAPE = { width: 841.89, height: 595.28 };
+
 function jigaia3NormalizeHeader(header) {
   return String(header)
     .normalize("NFKC")
@@ -477,22 +480,20 @@ function jigaia3ExportDocxBase64(fileId) {
   return Utilities.base64Encode(resp.getBlob().getBytes());
 }
 
-function jigaia3SetA4Landscape(documentId) {
-  const pageWidth = 841.89;
-  const pageHeight = 595.28;
+function jigaia3SetA4PageSize(documentId, pageSize, orientation) {
   const doc = DocumentApp.openById(documentId);
   const body = doc.getBody();
 
-  body.setPageWidth(pageWidth);
-  body.setPageHeight(pageHeight);
+  body.setPageWidth(pageSize.width);
+  body.setPageHeight(pageSize.height);
   doc.saveAndClose();
 
   const savedBody = DocumentApp.openById(documentId).getBody();
   if (
-    Math.abs(savedBody.getPageWidth() - pageWidth) > 0.1 ||
-    Math.abs(savedBody.getPageHeight() - pageHeight) > 0.1
+    Math.abs(savedBody.getPageWidth() - pageSize.width) > 0.1 ||
+    Math.abs(savedBody.getPageHeight() - pageSize.height) > 0.1
   ) {
-    throw new Error("祭改文件頁面尺寸未成功設定為 A4 橫式。");
+    throw new Error(`祭改文件頁面尺寸未成功設定為 A4 ${orientation}。`);
   }
 }
 
@@ -534,14 +535,21 @@ function jigaia3GenerateSuwen(templateId, folderId, titlePrefix, records) {
     jigaia3AppendAllRemainingPages(mergedDocId, templateDoc, list.slice(1));
   }
 
-  jigaia3SetA4Landscape(mergedDocId);
+  jigaia3SetA4PageSize(mergedDocId, JIGAIA3_A4_PORTRAIT, "直向");
+  let docxBase64;
+  try {
+    jigaia3SetA4PageSize(mergedDocId, JIGAIA3_A4_LANDSCAPE, "橫向");
+    docxBase64 = jigaia3ExportDocxBase64(mergedDocId);
+  } finally {
+    jigaia3SetA4PageSize(mergedDocId, JIGAIA3_A4_PORTRAIT, "直向");
+  }
 
   return jigaia3JsonResponse({
     status: "success",
     files: [
       {
         fileName: `${mergedName}.docx`,
-        docxBase64: jigaia3ExportDocxBase64(mergedDocId),
+        docxBase64: docxBase64,
         docUrl: mergedFile.getUrl()
       }
     ]

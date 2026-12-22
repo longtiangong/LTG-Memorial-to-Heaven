@@ -8,7 +8,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="十二月祭改疏文自動產出系統 (A4 橫式)",
+    page_title="十二月祭改疏文自動產出系統",
     page_icon="🏮",
     layout="wide",
 )
@@ -17,7 +17,7 @@ if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
 
 if not st.session_state.authenticated:
-    st.title("📜 十二月祭改疏文自動產出系統 (A4 橫式)")
+    st.title("📜 十二月祭改疏文自動產出系統")
     admin_password = st.secrets.get("ADMIN_PASSWORD")
     if not isinstance(admin_password, str) or not admin_password:
         st.error(
@@ -38,7 +38,7 @@ if not st.session_state.authenticated:
             st.error("管理員密碼不正確。")
     st.stop()
 
-st.title("📜 十二月祭改疏文自動產出系統 (A4 橫式)")
+st.title("📜 十二月祭改疏文自動產出系統")
 
 gas_secrets = st.secrets.get("gas", {})
 sheet_secrets = st.secrets.get("sheets", {})
@@ -154,7 +154,9 @@ if "records" in st.session_state:
             if missing_settings:
                 st.error(f"請先設定 Secrets：{', '.join(missing_settings)}")
             else:
-                with st.spinner("正在整合至 A4 橫式文件並匯出 Word，請稍候..."):
+                with st.spinner(
+                    "正在產生 Google A4 直向文件並匯出 A4 橫向 Word，請稍候..."
+                ):
                     result = post_gas(
                         {
                             "action": "generate_suwen",
