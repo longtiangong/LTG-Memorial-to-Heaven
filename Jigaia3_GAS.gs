@@ -477,6 +477,25 @@ function jigaia3ExportDocxBase64(fileId) {
   return Utilities.base64Encode(resp.getBlob().getBytes());
 }
 
+function jigaia3SetA4Landscape(documentId) {
+  const pageWidth = 841.89;
+  const pageHeight = 595.28;
+  const doc = DocumentApp.openById(documentId);
+  const body = doc.getBody();
+
+  body.setPageWidth(pageWidth);
+  body.setPageHeight(pageHeight);
+  doc.saveAndClose();
+
+  const savedBody = DocumentApp.openById(documentId).getBody();
+  if (
+    Math.abs(savedBody.getPageWidth() - pageWidth) > 0.1 ||
+    Math.abs(savedBody.getPageHeight() - pageHeight) > 0.1
+  ) {
+    throw new Error("祭改文件頁面尺寸未成功設定為 A4 橫式。");
+  }
+}
+
 function jigaia3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   const list = Array.isArray(records) ? records : [];
   if (list.length === 0) {
@@ -507,25 +526,6 @@ function jigaia3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   const mergedFile = templateFile.makeCopy(mergedName, folder);
   const mergedDocId = mergedFile.getId();
 
-  Docs.Documents.batchUpdate(
-    {
-      requests: [
-        {
-          updateDocumentStyle: {
-            documentStyle: {
-              pageSize: {
-                width: { magnitude: 841.89, unit: "PT" },
-                height: { magnitude: 595.28, unit: "PT" }
-              }
-            },
-            fields: "pageSize"
-          }
-        }
-      ]
-    },
-    mergedDocId
-  );
-
   // 第 1 筆直接替換
   jigaia3ReplaceAllTagsInDoc(mergedDocId, list[0]);
 
@@ -533,6 +533,8 @@ function jigaia3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   if (list.length > 1) {
     jigaia3AppendAllRemainingPages(mergedDocId, templateDoc, list.slice(1));
   }
+
+  jigaia3SetA4Landscape(mergedDocId);
 
   return jigaia3JsonResponse({
     status: "success",
