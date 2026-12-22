@@ -99,9 +99,20 @@ function jigaia3GetRecords(sheetId, sheetName) {
 function jigaia3BuildTagMap(rec) {
   const tagMap = {};
   JIGAIA3_HEADERS.forEach((header) => {
-    tagMap[`«${header}»`] = String(rec[header] ?? "");
+    let value = String(rec[header] ?? "");
+    if (header === "住址") {
+      value = jigaia3NormalizeAddress(value);
+    }
+    tagMap[`«${header}»`] = value;
   });
   return tagMap;
+}
+
+function jigaia3NormalizeAddress(address) {
+  return String(address ?? "")
+    .replace(/[\r\n]+/g, "")
+    .replace(/[\t\u3000 ]+/g, "")
+    .trim();
 }
 
 function jigaia3ApplyTagMapToText(text, tagMap) {
