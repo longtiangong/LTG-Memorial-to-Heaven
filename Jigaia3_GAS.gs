@@ -477,22 +477,6 @@ function jigaia3ExportDocxBase64(fileId) {
   return Utilities.base64Encode(resp.getBlob().getBytes());
 }
 
-function jigaia3SetA4LandscapePageSize(documentId) {
-  jigaia3BatchUpdateWithRetry(documentId, [
-    {
-      updateDocumentStyle: {
-        documentStyle: {
-          pageSize: {
-            width: { magnitude: 841.89, unit: "PT" },
-            height: { magnitude: 595.28, unit: "PT" }
-          }
-        },
-        fields: "pageSize"
-      }
-    }
-  ]);
-}
-
 function jigaia3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   const list = Array.isArray(records) ? records : [];
   if (list.length === 0) {
@@ -522,7 +506,6 @@ function jigaia3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   const mergedName = `${titlePrefix}_合併疏文_${list.length}筆`;
   const mergedFile = templateFile.makeCopy(mergedName, folder);
   const mergedDocId = mergedFile.getId();
-  jigaia3SetA4LandscapePageSize(mergedDocId);
 
   // 第 1 筆直接替換
   jigaia3ReplaceAllTagsInDoc(mergedDocId, list[0]);

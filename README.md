@@ -10,7 +10,7 @@
 > - 補運和補財庫疏文A3輸出 Bybck.py
 >   - 補運
 >   - 補財庫
-> - 十二月祭改疏文A4橫向輸出 Jigai.py
+> - 十二月祭改疏文A3輸出 JIgai.py
 
 ==光明燈疏文A3輸出==
 > 分成兩部份
@@ -79,11 +79,6 @@ OUTPUT_FOLDER_ID = "待提供"
 
 將 `Jigaia3_GAS.gs` 部署為 GAS Web App，並啟用 Google Docs API 進階服務；
 資料工作表名稱為「十二月祭改總表」。請勿將實際密碼或 Google ID 提交至 Git。
-
-> [!IMPORTANT]
-> 祭改產出的 Google 文件使用 A4 橫向，匯出的 Word 會沿用此尺寸。更新
-> `Jigaia3_GAS.gs` 後，請重新部署 GAS Web App 並重新產出文件；已產出的
-> Google 文件與 Word 檔不會自動更新。
 
 
 ==燈殻燈名姓名確認==
