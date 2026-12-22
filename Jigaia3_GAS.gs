@@ -12,7 +12,6 @@ const JIGAIA3_HEADERS = [
   "各年生肖星煞"
 ];
 
-const JIGAIA3_A4_PORTRAIT = { width: 595.28, height: 841.89 };
 const JIGAIA3_A4_LANDSCAPE = { width: 841.89, height: 595.28 };
 
 function jigaia3NormalizeHeader(header) {
@@ -477,7 +476,43 @@ function jigaia3ExportDocxBase64(fileId) {
     throw new Error(`匯出 Word 失敗（HTTP ${resp.getResponseCode()}）：${resp.getContentText()}`);
   }
 
-  return Utilities.base64Encode(resp.getBlob().getBytes());
+  const docxBlob = resp.getBlob();
+  const files = Utilities.unzip(docxBlob);
+  let documentXmlFound = false;
+  const updatedFiles = files.map((file) => {
+    if (file.getName() !== "word/document.xml") return file;
+
+    documentXmlFound = true;
+    let xml = file.getDataAsString("UTF-8");
+    let sectionCount = 0;
+    xml = xml.replace(/<w:pgSz\b[^>]*\/?>/g, (pageSizeTag) => {
+      sectionCount += 1;
+      let updatedTag = jigaia3SetXmlAttribute(pageSizeTag, "w:w", "16838");
+      updatedTag = jigaia3SetXmlAttribute(updatedTag, "w:h", "11906");
+      return jigaia3SetXmlAttribute(updatedTag, "w:orient", "landscape");
+    });
+
+    if (sectionCount === 0) {
+      throw new Error("Word 文件缺少頁面設定，無法套用 A4 橫式。");
+    }
+
+    return Utilities.newBlob(xml, "application/xml", file.getName());
+  });
+
+  if (!documentXmlFound) {
+    throw new Error("Word 文件缺少 word/document.xml，無法設定頁面方向。");
+  }
+
+  const landscapeDocx = Utilities.zip(updatedFiles, docxBlob.getName());
+  return Utilities.base64Encode(landscapeDocx.getBytes());
+}
+
+function jigaia3SetXmlAttribute(tag, attribute, value) {
+  const attributePattern = new RegExp(`\\b${attribute}="[^"]*"`);
+  if (attributePattern.test(tag)) {
+    return tag.replace(attributePattern, `${attribute}="${value}"`);
+  }
+  return tag.replace(/\/?>$/, (ending) => ` ${attribute}="${value}"${ending}`);
 }
 
 function jigaia3SetA4PageSize(documentId, pageSize, orientation) {
@@ -535,14 +570,8 @@ function jigaia3GenerateSuwen(templateId, folderId, titlePrefix, records) {
     jigaia3AppendAllRemainingPages(mergedDocId, templateDoc, list.slice(1));
   }
 
-  jigaia3SetA4PageSize(mergedDocId, JIGAIA3_A4_PORTRAIT, "直向");
-  let docxBase64;
-  try {
-    jigaia3SetA4PageSize(mergedDocId, JIGAIA3_A4_LANDSCAPE, "橫向");
-    docxBase64 = jigaia3ExportDocxBase64(mergedDocId);
-  } finally {
-    jigaia3SetA4PageSize(mergedDocId, JIGAIA3_A4_PORTRAIT, "直向");
-  }
+  jigaia3SetA4PageSize(mergedDocId, JIGAIA3_A4_LANDSCAPE, "橫向");
+  const docxBase64 = jigaia3ExportDocxBase64(mergedDocId);
 
   return jigaia3JsonResponse({
     status: "success",
