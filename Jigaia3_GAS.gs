@@ -507,6 +507,25 @@ function jigaia3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   const mergedFile = templateFile.makeCopy(mergedName, folder);
   const mergedDocId = mergedFile.getId();
 
+  Docs.Documents.batchUpdate(
+    {
+      requests: [
+        {
+          updateDocumentStyle: {
+            documentStyle: {
+              pageSize: {
+                width: { magnitude: 841.89, unit: "PT" },
+                height: { magnitude: 595.28, unit: "PT" }
+              }
+            },
+            fields: "pageSize"
+          }
+        }
+      ]
+    },
+    mergedDocId
+  );
+
   // 第 1 筆直接替換
   jigaia3ReplaceAllTagsInDoc(mergedDocId, list[0]);
 
