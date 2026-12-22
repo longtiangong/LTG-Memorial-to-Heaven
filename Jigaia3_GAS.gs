@@ -145,7 +145,17 @@ function jigaia3BatchUpdateWithRetry(documentId, requests, maxRetries = 4) {
 
 function jigaia3ReplaceAllTagsInDoc(documentId, rec) {
   const tagMap = jigaia3BuildTagMap(rec);
-  const requests = Object.entries(tagMap).map(([placeholder, replaceText]) => ({
+  const salutationTags = ["«信士/女»", "«：»", "«姓名»"];
+  const salutation = salutationTags.map((tag) => tagMap[tag]).join("");
+  const requests = [{
+    replaceAllText: {
+      containsText: {
+        text: salutationTags.join(""),
+        matchCase: true
+      },
+      replaceText: salutation
+    }
+  }, ...Object.entries(tagMap).map(([placeholder, replaceText]) => ({
     replaceAllText: {
       containsText: {
         text: placeholder,
@@ -153,7 +163,7 @@ function jigaia3ReplaceAllTagsInDoc(documentId, rec) {
       },
       replaceText: replaceText
     }
-  }));
+  }))];
   jigaia3BatchUpdateWithRetry(documentId, requests);
 }
 

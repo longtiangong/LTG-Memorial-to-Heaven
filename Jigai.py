@@ -155,7 +155,7 @@ if "records" in st.session_state:
                 st.error(f"請先設定 Secrets：{', '.join(missing_settings)}")
             else:
                 with st.spinner(
-                    "正在產生 Google A4 直向文件並匯出 A4 橫向 Word，請稍候..."
+                    "正在產生 Google 與 Word A4 橫向文件，請稍候..."
                 ):
                     result = post_gas(
                         {
