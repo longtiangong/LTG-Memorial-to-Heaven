@@ -80,6 +80,11 @@ OUTPUT_FOLDER_ID = "待提供"
 將 `Jigaia3_GAS.gs` 部署為 GAS Web App，並啟用 Google Docs API 進階服務；
 資料工作表名稱為「十二月祭改總表」。請勿將實際密碼或 Google ID 提交至 Git。
 
+> [!IMPORTANT]
+> 祭改範本目前為 A4 橫向；產出程式會將合併文件設定為 A3 橫向。更新
+> `Jigaia3_GAS.gs` 後，請重新部署 GAS Web App 並重新產出文件；已產出的
+> Google 文件與 Word 檔不會自動更新。
+
 
 ==燈殻燈名姓名確認==
 Checkgmts.py 掃描燈殻後自動判讀是否已上架

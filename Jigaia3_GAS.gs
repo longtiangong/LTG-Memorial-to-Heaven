@@ -99,20 +99,9 @@ function jigaia3GetRecords(sheetId, sheetName) {
 function jigaia3BuildTagMap(rec) {
   const tagMap = {};
   JIGAIA3_HEADERS.forEach((header) => {
-    let value = String(rec[header] ?? "");
-    if (header === "住址") {
-      value = jigaia3NormalizeAddress(value);
-    }
-    tagMap[`«${header}»`] = value;
+    tagMap[`«${header}»`] = String(rec[header] ?? "");
   });
   return tagMap;
-}
-
-function jigaia3NormalizeAddress(address) {
-  return String(address ?? "")
-    .replace(/[\r\n]+/g, "")
-    .replace(/[\t\u3000 ]+/g, "")
-    .trim();
 }
 
 function jigaia3ApplyTagMapToText(text, tagMap) {
@@ -488,6 +477,22 @@ function jigaia3ExportDocxBase64(fileId) {
   return Utilities.base64Encode(resp.getBlob().getBytes());
 }
 
+function jigaia3SetA3LandscapePageSize(documentId) {
+  jigaia3BatchUpdateWithRetry(documentId, [
+    {
+      updateDocumentStyle: {
+        documentStyle: {
+          pageSize: {
+            width: { magnitude: 1190.55, unit: "PT" },
+            height: { magnitude: 841.89, unit: "PT" }
+          }
+        },
+        fields: "pageSize"
+      }
+    }
+  ]);
+}
+
 function jigaia3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   const list = Array.isArray(records) ? records : [];
   if (list.length === 0) {
@@ -517,6 +522,7 @@ function jigaia3GenerateSuwen(templateId, folderId, titlePrefix, records) {
   const mergedName = `${titlePrefix}_合併疏文_${list.length}筆`;
   const mergedFile = templateFile.makeCopy(mergedName, folder);
   const mergedDocId = mergedFile.getId();
+  jigaia3SetA3LandscapePageSize(mergedDocId);
 
   // 第 1 筆直接替換
   jigaia3ReplaceAllTagsInDoc(mergedDocId, list[0]);
