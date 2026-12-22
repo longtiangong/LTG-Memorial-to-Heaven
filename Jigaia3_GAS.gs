@@ -477,7 +477,12 @@ function jigaia3ExportDocxBase64(fileId) {
   }
 
   const docxBlob = resp.getBlob();
-  const files = Utilities.unzip(docxBlob);
+  const zipBlob = Utilities.newBlob(
+    docxBlob.getBytes(),
+    "application/zip",
+    docxBlob.getName()
+  );
+  const files = Utilities.unzip(zipBlob);
   let documentXmlFound = false;
   const updatedFiles = files.map((file) => {
     if (file.getName() !== "word/document.xml") return file;
